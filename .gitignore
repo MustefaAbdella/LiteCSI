@@ -216,3 +216,42 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# BEGIN LITECSI PROJECT RULES
+
+# COST2100 and other local CSI datasets
+# Dataset source code belongs in datasets/, but dataset tensors do not.
+data/
+*.mat
+*.h5
+*.hdf5
+*.npy
+*.npz
+
+# Training checkpoints
+checkpoints/**
+!checkpoints/.gitkeep
+!checkpoints/README.md
+*.pt
+*.pth
+*.ckpt
+
+# Generated experiment results
+results/**
+!results/.gitkeep
+!results/README.md
+
+# Framework-generated experiment logs
+runs/
+wandb/
+lightning_logs/
+
+# Local-only Colab artifacts
+colab_local/
+
+# Temporary profiling and exported artifacts
+profiler_output/
+tensorboard_logs/
+
+# BEGIN/END markers make this project block easy to audit.
+# END LITECSI PROJECT RULES

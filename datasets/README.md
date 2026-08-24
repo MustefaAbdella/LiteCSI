@@ -99,3 +99,74 @@ Never commit:
 - raw frequency-domain channel files;
 - temporary Colab data copies;
 - dataset credentials or download tokens.
+
+<!-- BEGIN FROZEN LITECSI DATA CONTRACT -->
+
+## Frozen LiteCSI tensor and evaluation contract
+
+These rules apply to CRNet-Control and every LiteCSI variant.
+
+### Tensor axes
+
+Every network-ready sample must use:
+
+    shape:     (2, 32, 32)
+    channel 0: stored real component
+    channel 1: stored imaginary component
+    height H:  retained delay axis
+    width W:   angular axis
+
+A batch has shape `(B,2,32,32)`. The height and width axes must
+not be silently transposed.
+
+### Expected split sizes
+
+For the established preprocessed COST2100 package, expect:
+
+    training:   100,000 samples
+    validation:  30,000 samples
+    test:        20,000 samples
+
+Validate these counts against the downloaded files. If they differ,
+record the actual counts and dataset provenance before training.
+
+The test split must not be used for training, normalization,
+architecture selection, hyperparameter tuning, or checkpoint selection.
+
+All controlled models must share the same split identifier.
+
+### Normalization and evaluation domain
+
+Compute channel-wise normalization statistics from training samples
+only. Indoor and outdoor scenarios use separate statistics.
+
+For CRNet-Control and LiteCSI, calculate the loss and final NMSE after
+inverse standardization in the:
+
+    original stored, unstandardized, cropped angular-delay tensor
+
+This does not claim reconstruction of the uncropped 1024-subcarrier
+frequency-domain channel.
+
+### NMSE aggregation
+
+For each sample, compute:
+
+    NMSE_i = ||H_i - H_hat_i||_F^2 /
+             (||H_i||_F^2 + 1e-12)
+
+Report:
+
+    NMSE_dB = 10 log10(mean_i NMSE_i)
+
+Do not first convert each sample NMSE to dB and then average.
+
+### Dataset provenance
+
+Record the source, filename, variable name, file size, checksum,
+sample count, stored shape, dtype, scenario, split identifier,
+normalization identifier, and preprocessing state.
+
+Dataset files and derived tensor caches must remain outside Git.
+
+<!-- END FROZEN LITECSI DATA CONTRACT -->
