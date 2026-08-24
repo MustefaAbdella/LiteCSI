@@ -75,7 +75,7 @@ The decoder output has no terminal sigmoid or `tanh`.
 Lite-SSA executes sequentially:
 
     local window attention
-        -> global-summary attention
+        -> global sub-sampled attention
         -> convolutional feed-forward network
 
 All attention dropout is zero. Exact projection, normalization,
