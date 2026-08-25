@@ -269,3 +269,133 @@ def test_validation_engine_is_sample_weighted_and_read_only():
         weight_before,
         model.weight.detach(),
     )
+
+
+from training.checkpointing import (
+    load_checkpoint,
+    save_checkpoint,
+)
+
+
+def test_checkpoint_round_trip(tmp_path):
+    torch.manual_seed(1)
+
+    model = nn.Linear(4, 2)
+
+    optimizer = build_optimizer(
+        model,
+        {
+            "name": "adam",
+            "learning_rate_peak": 1e-3,
+            "betas": [0.9, 0.999],
+            "epsilon": 1e-8,
+            "weight_decay": 0.0,
+        },
+    )
+
+    scheduler = build_lr_scheduler(
+        optimizer=optimizer,
+        config={
+            "name": "warmup_cosine",
+            "warmup_epochs": 1,
+            "learning_rate_start": 5e-5,
+            "learning_rate_minimum": 5e-6,
+        },
+        total_epochs=2,
+        steps_per_epoch=2,
+    )
+
+    loss = model(torch.ones(1, 4)).sum()
+
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()
+    scheduler.step()
+
+    expected_weight = model.weight.detach().clone()
+    expected_scheduler_epoch = scheduler.last_epoch
+
+    config = {
+        "experiment": {"id": "checkpoint_test"},
+        "training": {"epochs": 2},
+    }
+
+    checkpoint_path = tmp_path / "checkpoint.pth"
+
+    save_checkpoint(
+        checkpoint_path,
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        epoch=1,
+        global_step=1,
+        best_validation_nmse=0.25,
+        config=config,
+        metadata={
+            "model": "test_model",
+            "stage": "continuous_unbounded",
+            "seed": 1,
+        },
+    )
+
+    with torch.no_grad():
+        model.weight.add_(10.0)
+
+    loaded = load_checkpoint(
+        checkpoint_path,
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        expected_config=config,
+    )
+
+    assert torch.equal(
+        model.weight,
+        expected_weight,
+    )
+    assert scheduler.last_epoch == expected_scheduler_epoch
+    assert loaded["epoch"] == 1
+    assert loaded["global_step"] == 1
+    assert loaded["best_validation_nmse"] == pytest.approx(0.25)
+
+
+def test_checkpoint_rejects_wrong_configuration(tmp_path):
+    model = nn.Linear(4, 2)
+
+    optimizer = build_optimizer(
+        model,
+        {
+            "name": "adam",
+            "learning_rate_peak": 1e-3,
+            "betas": [0.9, 0.999],
+            "epsilon": 1e-8,
+            "weight_decay": 0.0,
+        },
+    )
+
+    checkpoint_path = tmp_path / "checkpoint.pth"
+
+    save_checkpoint(
+        checkpoint_path,
+        model=model,
+        optimizer=optimizer,
+        scheduler=None,
+        epoch=0,
+        global_step=0,
+        best_validation_nmse=float("inf"),
+        config={"experiment": {"id": "correct"}},
+        metadata={"seed": 1},
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="does not match",
+    ):
+        load_checkpoint(
+            checkpoint_path,
+            model=model,
+            optimizer=optimizer,
+            expected_config={
+                "experiment": {"id": "wrong"}
+            },
+        )
