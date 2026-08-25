@@ -1,5 +1,13 @@
-"""Evaluation interfaces for the LiteCSI project.
+"""Evaluation utilities for LiteCSI."""
 
-Public interfaces will be exported only after their implementations
-and tests have been reviewed and approved.
-"""
+from .metrics import (
+    linear_to_db,
+    mean_nmse,
+    per_sample_nmse,
+)
+
+__all__ = [
+    "per_sample_nmse",
+    "mean_nmse",
+    "linear_to_db",
+]
