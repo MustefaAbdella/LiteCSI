@@ -1,5 +1,10 @@
-"""Dataset interfaces for the LiteCSI project.
+"""Dataset utilities for LiteCSI."""
 
-Public classes and functions will be exported only after their
-implementations and tests are complete.
-"""
+from .cost2100 import COST2100Dataset
+from .normalization import ChannelStandardizer, load_standardizer
+
+__all__ = [
+    "COST2100Dataset",
+    "ChannelStandardizer",
+    "load_standardizer",
+]
