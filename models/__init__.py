@@ -1,5 +1,17 @@
-"""Neural-network models for the LiteCSI project.
+"""Neural-network models for LiteCSI."""
 
-Public model classes will be exported only after each implementation
-and its unit tests have been reviewed and approved.
-"""
+from .crnet import (
+    CRBlock,
+    CRNetControl,
+    CRNetDecoder,
+    CRNetEncoder,
+    CRNetPublished,
+)
+
+__all__ = [
+    "CRBlock",
+    "CRNetEncoder",
+    "CRNetDecoder",
+    "CRNetPublished",
+    "CRNetControl",
+]
