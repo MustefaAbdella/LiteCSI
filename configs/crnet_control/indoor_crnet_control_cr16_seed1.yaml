@@ -1,0 +1,69 @@
+experiment:
+  id: indoor_crnet_control_cr16_seed1
+  stage: continuous_unbounded
+  scenario: indoor
+  seed: 1
+  checkpoint_dir: checkpoints/crnet_control/indoor_cr16_seed1
+  result_dir: results/crnet_control/indoor_cr16_seed1
+
+data:
+  dataset: cost2100
+  root_env: LITECSI_COST2100_ROOT
+  split_id: official_100k_30k_20k
+  input_shape: [2, 32, 32]
+  runtime_dtype: float32
+  normalization: scenario_train_channelwise
+  normalization_file: metadata/normalization_stats.json
+  source_offset: 0.5
+
+model:
+  name: crnet_control
+  reduction: 16
+  compression_ratio: "1/16"
+  latent_dim: 128
+  encoder: crnet
+  attention: none
+  decoder: crnet
+  output_activation: identity
+
+training:
+  loss: physical_domain_per_sample_nmse
+  epochs: 1000
+  batch_size: 200
+  num_workers: 0
+  optimizer:
+    name: adam
+    learning_rate_peak: 0.001
+    betas: [0.9, 0.999]
+    epsilon: 1.0e-8
+    weight_decay: 0.0
+  scheduler:
+    name: warmup_cosine
+    step_unit: optimizer_step
+    warmup_epochs: 30
+    learning_rate_start: 5.0e-5
+    learning_rate_minimum: 5.0e-6
+  checkpoint:
+    monitor: validation_nmse_linear
+    mode: minimum
+    save_best: true
+    save_last: true
+    test_during_training: false
+
+quantizer:
+  enabled: false
+
+evaluation:
+  primary_metric: physical_domain_nmse
+  aggregation: mean_sample_linear_then_db
+  test_checkpoint: best_validation
+  batch_size: 200
+  report_parameters: true
+  report_macs: true
+  mac_to_flop_multiplier: 2
+
+reproducibility:
+  seed: 1
+  deterministic: true
+  git_commit: auto
+  environment_file: environment/colab_environment.json

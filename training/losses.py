@@ -1,23 +1,36 @@
-"""Controlled training objectives for CSI reconstruction.
+"""Controlled training objectives for CSI reconstruction."""
 
-Planned component
------------------
-PhysicalDomainNMSELoss
-    Mean sample-wise NMSE computed after inverse standardization.
+from __future__ import annotations
 
-Frozen objective
-----------------
-For each sample i:
+from torch import Tensor, nn
 
-    NMSE_i = ||H_i - H_hat_i||_F^2 /
-             (||H_i||_F^2 + 1e-12)
+from datasets.normalization import ChannelStandardizer
+from evaluation.metrics import mean_nmse, per_sample_nmse
 
-The batch loss is the arithmetic mean of linear NMSE_i values.
-The loss must not average NMSE values after converting them to dB.
 
-CRNet-Control and all LiteCSI variants use this sole controlled
-objective. CRNet-Published retains its separate published contract.
+class PhysicalDomainNMSELoss(nn.Module):
+    """Mean per-sample NMSE in the centered source CSI domain."""
 
-No implementation is added until the loss interface and numerical
-unit tests are approved.
-"""
+    def __init__(
+        self,
+        standardizer: ChannelStandardizer,
+        source_offset: float = 0.5,
+    ) -> None:
+        super().__init__()
+
+        self.standardizer = standardizer
+        self.source_offset = source_offset
+
+    def forward(
+        self,
+        prediction: Tensor,
+        target: Tensor,
+    ) -> Tensor:
+        per_sample_values = per_sample_nmse(
+            prediction=prediction,
+            target=target,
+            standardizer=self.standardizer,
+            source_offset=self.source_offset,
+        )
+
+        return mean_nmse(per_sample_values)
