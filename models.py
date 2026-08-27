@@ -162,17 +162,3 @@ class CRNetPublished(nn.Module):
     def forward(self, x):
         latent = self.encoder(x)
         return torch.sigmoid(self.decoder(latent))
-
-
-class CRNetControl(nn.Module):
-    """CRNet adapted to standardized, unbounded CSI."""
-
-    def __init__(self, reduction=4):
-        super().__init__()
-
-        self.encoder = CRNetEncoder(reduction)
-        self.decoder = CRNetDecoder(reduction)
-
-    def forward(self, x):
-        latent = self.encoder(x)
-        return self.decoder(latent)

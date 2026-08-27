@@ -1,181 +1,94 @@
-"""Train CRNet-Control on the indoor COST2100 dataset."""
+"""Training for published CRNet baselines."""
 
-import argparse
 import math
-import os
 import random
 from pathlib import Path
 
 import numpy as np
 import torch
+from torch import nn
+from torch.optim import Adam
 from torch.utils.data import DataLoader
 
-from data import COST2100Dataset, load_standardizer
-from evaluate import evaluate, nmse_db, per_sample_nmse
-from models import CRNetControl
+from data import COST2100Dataset
+from evaluate import count_parameters, evaluate, nmse_db, per_sample_nmse
+from models import CRNetPublished
 
 
-# CRNet-Control experiment settings
-SCENARIO = "indoor"
-REDUCTION = 16
-SEED = 1
-
-EPOCHS = 1000
-BATCH_SIZE = 200
-NUM_WORKERS = 0
-
-PEAK_LR = 1e-3
-START_LR = 5e-5
-MIN_LR = 5e-6
-WARMUP_EPOCHS = 30
-
-SOURCE_OFFSET = 0.5
-NORMALIZATION_FILE = "metadata/normalization_stats.json"
-CHECKPOINT_DIR = "checkpoints/crnet_control/indoor_cr16_seed1"
-
-
-SETTINGS = {
-    "scenario": SCENARIO,
-    "reduction": REDUCTION,
-    "seed": SEED,
-    "epochs": EPOCHS,
-    "batch_size": BATCH_SIZE,
-    "peak_lr": PEAK_LR,
-    "start_lr": START_LR,
-    "minimum_lr": MIN_LR,
-    "warmup_epochs": WARMUP_EPOCHS,
-    "source_offset": SOURCE_OFFSET,
-}
+REDUCTIONS = {4, 8, 16, 32, 64}
 
 
 def set_seed(seed):
+    """Set reproducible random seeds."""
+
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+    torch.cuda.manual_seed_all(seed)
 
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
 
-def make_scheduler(optimizer, steps_per_epoch):
-    """Linear warm-up followed by cosine decay."""
+def learning_rate(epoch, epochs, peak_lr, minimum_lr, warmup_epochs):
+    """Thirty-epoch warm-up followed by cosine decay."""
 
-    warmup_steps = WARMUP_EPOCHS * steps_per_epoch
-    total_steps = EPOCHS * steps_per_epoch
+    if epoch <= warmup_epochs:
+        return peak_lr * epoch / warmup_epochs
 
-    start_factor = START_LR / PEAK_LR
-    minimum_factor = MIN_LR / PEAK_LR
+    progress = (epoch - warmup_epochs) / (epochs - warmup_epochs)
 
-    def learning_rate_factor(step):
-        if step <= warmup_steps:
-            progress = step / warmup_steps
-            return start_factor + (
-                1.0 - start_factor
-            ) * progress
-
-        progress = (
-            (step - warmup_steps)
-            / (total_steps - warmup_steps)
-        )
-        progress = min(max(progress, 0.0), 1.0)
-
-        cosine = 0.5 * (
-            1.0 + math.cos(math.pi * progress)
-        )
-
-        return minimum_factor + (
-            1.0 - minimum_factor
-        ) * cosine
-
-    return torch.optim.lr_scheduler.LambdaLR(
-        optimizer,
-        learning_rate_factor,
+    return minimum_lr + 0.5 * (peak_lr - minimum_lr) * (
+        1.0 + math.cos(math.pi * progress)
     )
 
 
-def train_one_epoch(
-    model,
-    loader,
-    standardizer,
-    optimizer,
-    scheduler,
-    device,
-):
+def train_one_epoch(model, data_loader, optimizer, device):
+    """Train for one epoch and return MSE and linear NMSE."""
+
     model.train()
+    loss_function = nn.MSELoss()
 
-    nmse_sum = 0.0
-    sample_count = 0
+    total_loss = 0.0
+    total_nmse = 0.0
+    total_samples = 0
 
-    for target in loader:
-        target = target.to(device)
-
-        optimizer.zero_grad(set_to_none=True)
-
+    for target in data_loader:
+        target = target.to(device, non_blocking=True)
         prediction = model(target)
-        loss = per_sample_nmse(
-            prediction,
-            target,
-            standardizer,
-            SOURCE_OFFSET,
-        ).mean()
+        loss = loss_function(prediction, target)
 
-        if not torch.isfinite(loss):
-            raise FloatingPointError(
-                "Non-finite training loss."
-            )
-
+        optimizer.zero_grad()
         loss.backward()
         optimizer.step()
-        scheduler.step()
 
-        batch_size = target.size(0)
-        nmse_sum += loss.detach().item() * batch_size
-        sample_count += batch_size
+        batch_size = target.shape[0]
+        total_loss += loss.item() * batch_size
+        total_nmse += per_sample_nmse(
+            prediction.detach(),
+            target,
+        ).sum().item()
+        total_samples += batch_size
 
-    return nmse_sum / sample_count
+    return {
+        "mse": total_loss / total_samples,
+        "nmse": total_nmse / total_samples,
+    }
 
 
-def save_checkpoint(
-    path,
-    model,
-    optimizer,
-    scheduler,
-    epoch,
-    best_nmse,
-    history,
-):
-    """Atomically save a resumable checkpoint."""
+def save_checkpoint(path, state):
+    """Save a checkpoint atomically."""
 
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_suffix(".tmp")
 
-    torch.save(
-        {
-            "epoch": epoch,
-            "model": model.state_dict(),
-            "optimizer": optimizer.state_dict(),
-            "scheduler": scheduler.state_dict(),
-            "best_nmse": best_nmse,
-            "history": history,
-            "settings": SETTINGS,
-        },
-        temporary_path,
-    )
-
-    os.replace(temporary_path, path)
+    temporary = path.with_suffix(".tmp")
+    torch.save(state, temporary)
+    temporary.replace(path)
 
 
-def load_checkpoint(
-    path,
-    model,
-    optimizer,
-    scheduler,
-    device,
-):
-    """Restore model and training state."""
+def load_checkpoint(path, model, optimizer, settings, device):
+    """Restore a checkpoint after verifying its experiment settings."""
 
     checkpoint = torch.load(
         path,
@@ -183,54 +96,77 @@ def load_checkpoint(
         weights_only=False,
     )
 
-    if checkpoint["settings"] != SETTINGS:
+    if checkpoint["settings"] != settings:
         raise ValueError(
-            "Checkpoint settings do not match train.py."
+            "Checkpoint settings do not match this experiment."
         )
 
-    model.load_state_dict(checkpoint["model"])
-    optimizer.load_state_dict(checkpoint["optimizer"])
-    scheduler.load_state_dict(checkpoint["scheduler"])
+    model.load_state_dict(checkpoint["model_state"])
+    optimizer.load_state_dict(checkpoint["optimizer_state"])
 
     return checkpoint
 
 
-def train(resume=None):
-    set_seed(SEED)
+def train(
+    data_root,
+    output_root,
+    *,
+    scenario="indoor",
+    reduction=16,
+    seed=1,
+    epochs=2500,
+    batch_size=200,
+    num_workers=0,
+    peak_lr=2e-3,
+    minimum_lr=5e-5,
+    warmup_epochs=30,
+    resume=True,
+):
+    """Train one published CRNet compression-ratio baseline."""
 
-    data_root = Path(
-        os.environ["LITECSI_COST2100_ROOT"]
-    )
-    output_root = Path(
-        os.environ["LITECSI_OUTPUT_ROOT"]
-    )
+    if reduction not in REDUCTIONS:
+        raise ValueError(
+            "reduction must be one of 4, 8, 16, 32, or 64."
+        )
 
-    standardizer = load_standardizer(
-        data_root / NORMALIZATION_FILE,
-        SCENARIO,
-    )
+    if warmup_epochs >= epochs:
+        raise ValueError("warmup_epochs must be smaller than epochs.")
 
-    train_data = COST2100Dataset(
-        data_root,
-        SCENARIO,
-        "train",
-        standardizer,
-    )
-    validation_data = COST2100Dataset(
-        data_root,
-        SCENARIO,
-        "val",
-        standardizer,
-    )
+    set_seed(seed)
 
     device = torch.device(
         "cuda" if torch.cuda.is_available() else "cpu"
     )
 
+    settings = {
+        "model": "crnet_published",
+        "scenario": scenario,
+        "reduction": reduction,
+        "latent_dim": 2048 // reduction,
+        "seed": seed,
+        "epochs": epochs,
+        "batch_size": batch_size,
+        "peak_lr": peak_lr,
+        "minimum_lr": minimum_lr,
+        "warmup_epochs": warmup_epochs,
+    }
+
+    checkpoint_dir = (
+        Path(output_root)
+        / "checkpoints"
+        / "crnet"
+        / f"{scenario}_cr{reduction}_seed{seed}"
+    )
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+    train_data = COST2100Dataset(data_root, scenario, "train")
+    validation_data = COST2100Dataset(data_root, scenario, "val")
+
     loader_options = {
-        "batch_size": BATCH_SIZE,
-        "num_workers": NUM_WORKERS,
+        "batch_size": batch_size,
+        "num_workers": num_workers,
         "pin_memory": device.type == "cuda",
+        "persistent_workers": num_workers > 0,
     }
 
     train_loader = DataLoader(
@@ -244,107 +180,99 @@ def train(resume=None):
         **loader_options,
     )
 
-    model = CRNetControl(REDUCTION).to(device)
-    optimizer = torch.optim.Adam(
-        model.parameters(),
-        lr=PEAK_LR,
-    )
-    scheduler = make_scheduler(
-        optimizer,
-        len(train_loader),
-    )
+    model = CRNetPublished(reduction).to(device)
+    optimizer = Adam(model.parameters(), lr=peak_lr)
 
-    checkpoint_dir = output_root / CHECKPOINT_DIR
-    start_epoch = 0
-    best_nmse = float("inf")
+    start_epoch = 1
+    best_validation_nmse = float("inf")
     history = []
 
-    if resume is not None:
+    last_path = checkpoint_dir / "last.pth"
+    best_path = checkpoint_dir / "best.pth"
+
+    if resume and last_path.is_file():
         checkpoint = load_checkpoint(
-            Path(resume),
+            last_path,
             model,
             optimizer,
-            scheduler,
+            settings,
             device,
         )
-
         start_epoch = checkpoint["epoch"] + 1
-        best_nmse = checkpoint["best_nmse"]
+        best_validation_nmse = checkpoint["best_validation_nmse"]
         history = checkpoint["history"]
 
-    print(f"Device: {device}")
-    print(f"Training samples: {len(train_data)}")
-    print(f"Validation samples: {len(validation_data)}")
+        print(f"Resuming after epoch {checkpoint['epoch']}.")
 
-    for epoch in range(start_epoch, EPOCHS):
-        training_nmse = train_one_epoch(
+    print("Device:", device)
+    print("Scenario:", scenario)
+    print("Compression ratio:", f"1/{reduction}")
+    print("Latent dimension:", 2048 // reduction)
+    print("Parameters:", f"{count_parameters(model):,}")
+    print("Checkpoint directory:", checkpoint_dir)
+
+    for epoch in range(start_epoch, epochs + 1):
+        lr = learning_rate(
+            epoch,
+            epochs,
+            peak_lr,
+            minimum_lr,
+            warmup_epochs,
+        )
+
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+
+        training = train_one_epoch(
             model,
             train_loader,
-            standardizer,
             optimizer,
-            scheduler,
+            device,
+        )
+        validation_nmse = evaluate(
+            model,
+            validation_loader,
             device,
         )
 
-        validation = evaluate(
-            model,
-            validation_loader,
-            standardizer,
-            device,
-            SOURCE_OFFSET,
-        )
-        validation_nmse = validation["nmse"]
+        improved = validation_nmse < best_validation_nmse
+
+        if improved:
+            best_validation_nmse = validation_nmse
 
         history.append(
             {
-                "epoch": epoch + 1,
-                "train_nmse": training_nmse,
+                "epoch": epoch,
+                "train_mse": training["mse"],
+                "train_nmse": training["nmse"],
                 "validation_nmse": validation_nmse,
-                "learning_rate": (
-                    optimizer.param_groups[0]["lr"]
-                ),
+                "learning_rate": lr,
             }
         )
 
-        if validation_nmse < best_nmse:
-            best_nmse = validation_nmse
+        state = {
+            "settings": settings,
+            "epoch": epoch,
+            "best_validation_nmse": best_validation_nmse,
+            "history": history,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+        }
 
-            save_checkpoint(
-                checkpoint_dir / "best.pth",
-                model,
-                optimizer,
-                scheduler,
-                epoch,
-                best_nmse,
-                history,
-            )
+        save_checkpoint(last_path, state)
 
-        save_checkpoint(
-            checkpoint_dir / "last.pth",
-            model,
-            optimizer,
-            scheduler,
-            epoch,
-            best_nmse,
-            history,
-        )
+        if improved:
+            save_checkpoint(best_path, state)
 
         print(
-            f"Epoch {epoch + 1:04d}/{EPOCHS} | "
-            f"train {nmse_db(training_nmse):.3f} dB | "
-            f"val {validation['nmse_db']:.3f} dB | "
-            f"lr {optimizer.param_groups[0]['lr']:.2e}"
+            f"Epoch {epoch:04d}/{epochs} | "
+            f"train {nmse_db(training['nmse']):.3f} dB | "
+            f"val {nmse_db(validation_nmse):.3f} dB | "
+            f"lr {lr:.2e}"
         )
 
-    return model, history
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--resume",
-        help="Path to last.pth",
-    )
-    arguments = parser.parse_args()
-
-    train(arguments.resume)
+    return {
+        "checkpoint_dir": checkpoint_dir,
+        "best_validation_nmse": best_validation_nmse,
+        "history": history,
+    }

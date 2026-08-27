@@ -1,11 +1,12 @@
 # LiteCSI
 
-LiteCSI is a lightweight neural network for massive-MIMO CSI
-compression and reconstruction using COST2100.
+LiteCSI is a compact research implementation for neural CSI feedback
+using the COST2100 dataset.
 
-Only implemented components are kept in the repository.
+The retained comparison models are CRNet, CsiNet, and the proposed
+LiteCSI architecture. CRNet is implemented first.
 
-## Structure
+## Repository structure
 
     LiteCSI/
     ├── README.md
@@ -19,60 +20,60 @@ Only implemented components are kept in the repository.
 
 `quantize.py` will be added only when quantization begins.
 
-## Current implementation
+## Data protocol
 
-- COST2100 loading and channel-wise standardization
-- CRNet-Published and CRNet-Control
-- Physical-domain sample-wise NMSE
-- Warm-up and cosine learning-rate scheduling
-- Best/last checkpoints and training resume
+COST2100 tensors are loaded directly in their original `[0,1]` range.
+No channel-wise standardization is applied.
 
-## Dataset
+| Split | Samples |
+|---|---:|
+| Training | 100,000 |
+| Validation | 30,000 |
+| Test | 20,000 |
 
-The external dataset must contain:
+The test split is never used during training or checkpoint selection.
 
-    COST2100/
-    ├── indoor/
-    │   ├── DATA_Htrainin.mat
-    │   ├── DATA_Hvalin.mat
-    │   └── DATA_Htestin.mat
-    ├── outdoor/
-    │   ├── DATA_Htrainout.mat
-    │   ├── DATA_Hvalout.mat
-    │   └── DATA_Htestout.mat
-    └── metadata/
-        └── normalization_stats.json
+## CRNet protocol
 
-Datasets and outputs are not stored in this repository.
+CRNet uses its published sigmoid output and mean squared error loss.
 
-## Installation
+| Compression ratio | Reduction | Latent dimension |
+|---|---:|---:|
+| 1/4 | 4 | 512 |
+| 1/8 | 8 | 256 |
+| 1/16 | 16 | 128 |
+| 1/32 | 32 | 64 |
+| 1/64 | 64 | 32 |
 
-    pip install -r requirements.txt
+Validation NMSE selects `best.pth`. The latest training state is stored
+in `last.pth` for safe resume.
 
-## Runtime paths
+## NMSE evaluation
 
-Set:
-
-    LITECSI_COST2100_ROOT=/path/to/COST2100
-    LITECSI_OUTPUT_ROOT=/path/to/persistent/output
-
-Colab paths should point to Google Drive.
+Before NMSE calculation, `0.5` is subtracted from the reconstruction
+and target. Per-sample linear NMSE values are averaged before conversion
+to decibels.
 
 ## Training
 
-Experiment settings are visible at the top of `train.py`.
+    from train import train
 
-Start training:
+    result = train(
+        data_root="/path/to/COST2100",
+        output_root="/path/to/LiteCSI-output",
+        scenario="indoor",
+        reduction=16,
+    )
 
-    python train.py
+Checkpoints are stored under:
 
-Resume training:
-
-    python train.py --resume /path/to/last.pth
-
-Only the training and validation splits are used during training.
-The test split is reserved for final evaluation.
+    checkpoints/crnet/indoor_cr16_seed1/
 
 ## Tests
 
-    pytest -q
+Run:
+
+    python -m pytest -q
+
+The three tests cover raw data loading, all CRNet compression ratios,
+backpropagation, centered NMSE, and checkpoint save/resume.
