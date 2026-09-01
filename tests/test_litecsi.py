@@ -7,7 +7,7 @@ from torch.optim import Adam
 import data
 from data import COST2100Dataset
 from evaluate import per_sample_nmse
-from models import CRNetPublished
+from models import CRNetPublished, LiteCSI
 from train import load_checkpoint, save_checkpoint
 
 
@@ -129,3 +129,43 @@ def test_checkpoint_round_trip_and_mismatch(tmp_path):
             {"model": "crnet_published", "reduction": 32},
             torch.device("cpu"),
         )
+
+def test_litecsi_ratios_and_backward():
+    source = torch.rand(1, 2, 32, 32)
+
+    expected_latent_dimensions = {
+        4: 512,
+        8: 256,
+        16: 128,
+        32: 64,
+        64: 32,
+    }
+
+    for reduction, latent_dimension in expected_latent_dimensions.items():
+        model = LiteCSI(reduction=reduction)
+        model.eval()
+
+        with torch.inference_mode():
+            latent = model.encoder(source)
+            reconstruction = model.decoder(latent)
+
+        assert latent.shape == (1, latent_dimension)
+        assert reconstruction.shape == source.shape
+        assert reconstruction.min() >= 0
+        assert reconstruction.max() <= 1
+
+    model = LiteCSI(reduction=16)
+    reconstruction = model(source)
+    loss = torch.nn.functional.mse_loss(
+        reconstruction,
+        source,
+    )
+    loss.backward()
+
+    assert sum(
+        parameter.numel()
+        for parameter in model.parameters()
+    ) == 576_738
+    assert model.encoder.compression.weight.grad is not None
+    assert model.decoder.expansion.weight.grad is not None
+    assert model.decoder.reconstruction[0].weight.grad is not None
