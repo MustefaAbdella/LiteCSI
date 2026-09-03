@@ -991,3 +991,22 @@ def test_dcanet_package_and_training_registration():
         DCANet,
         "dcanet",
     )
+
+def test_dcanet_stnet_training_profile():
+    from train import training_configuration
+
+    configuration = training_configuration("dcanet")
+
+    assert configuration == {
+        "epochs": 1000,
+        "batch_size": 200,
+        "peak_lr": 1e-3,
+        "minimum_lr": 1e-3,
+        "warmup_epochs": 0,
+        "schedule": "constant",
+        "adam_betas": (0.5, 0.999),
+    }
+
+    for epoch in (1, 30, 100, 500, 1000):
+        assert configuration["peak_lr"] == 1e-3
+        assert configuration["schedule"] == "constant"

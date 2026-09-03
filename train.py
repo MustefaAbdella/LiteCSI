@@ -12,11 +12,7 @@ from torch.utils.data import DataLoader
 
 from data import COST2100Dataset
 from evaluate import count_parameters, evaluate, nmse_db, per_sample_nmse
-from models import (
-    CRNetPublished,
-    DCANet,
-    LiteCSI,
-)
+from models import CRNetPublished, DCANet, LiteCSI
 
 
 REDUCTIONS = {4, 8, 16, 32, 64}
@@ -25,6 +21,36 @@ MODELS = {
     "crnet": (CRNetPublished, "crnet_published"),
     "dcanet": (DCANet, "dcanet"),
     "litecsi": (LiteCSI, "litecsi"),
+}
+
+TRAINING_PROFILES = {
+    "crnet": {
+        "epochs": 2500,
+        "batch_size": 200,
+        "peak_lr": 2e-3,
+        "minimum_lr": 5e-5,
+        "warmup_epochs": 30,
+        "schedule": "warmup_cosine",
+        "adam_betas": (0.9, 0.999),
+    },
+    "litecsi": {
+        "epochs": 2500,
+        "batch_size": 200,
+        "peak_lr": 2e-3,
+        "minimum_lr": 5e-5,
+        "warmup_epochs": 30,
+        "schedule": "warmup_cosine",
+        "adam_betas": (0.9, 0.999),
+    },
+    "dcanet": {
+        "epochs": 1000,
+        "batch_size": 200,
+        "peak_lr": 1e-3,
+        "minimum_lr": 1e-3,
+        "warmup_epochs": 0,
+        "schedule": "constant",
+        "adam_betas": (0.5, 0.999),
+    },
 }
 
 
@@ -47,12 +73,68 @@ def learning_rate(epoch, epochs, peak, minimum, warmup):
         return peak * epoch / warmup
 
     progress = (epoch - warmup) / (epochs - warmup)
-    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    cosine = 0.5 * (
+        1.0 + math.cos(math.pi * progress)
+    )
 
     return minimum + (peak - minimum) * cosine
 
 
-def train_one_epoch(model, loader, optimizer, device):
+def training_configuration(
+    model_name,
+    *,
+    epochs=None,
+    batch_size=None,
+    peak_lr=None,
+    minimum_lr=None,
+    warmup_epochs=None,
+):
+    """Resolve model-specific training defaults."""
+
+    if model_name not in TRAINING_PROFILES:
+        raise ValueError(
+            "model_name must be 'crnet', 'dcanet', or 'litecsi'."
+        )
+
+    profile = TRAINING_PROFILES[model_name]
+
+    return {
+        "epochs": (
+            profile["epochs"]
+            if epochs is None
+            else epochs
+        ),
+        "batch_size": (
+            profile["batch_size"]
+            if batch_size is None
+            else batch_size
+        ),
+        "peak_lr": (
+            profile["peak_lr"]
+            if peak_lr is None
+            else peak_lr
+        ),
+        "minimum_lr": (
+            profile["minimum_lr"]
+            if minimum_lr is None
+            else minimum_lr
+        ),
+        "warmup_epochs": (
+            profile["warmup_epochs"]
+            if warmup_epochs is None
+            else warmup_epochs
+        ),
+        "schedule": profile["schedule"],
+        "adam_betas": profile["adam_betas"],
+    }
+
+
+def train_one_epoch(
+    model,
+    loader,
+    optimizer,
+    device,
+):
     """Run one training epoch."""
 
     model.train()
@@ -68,7 +150,10 @@ def train_one_epoch(model, loader, optimizer, device):
         )
 
         prediction = model(target)
-        loss = F.mse_loss(prediction, target)
+        loss = F.mse_loss(
+            prediction,
+            target,
+        )
 
         optimizer.zero_grad()
         loss.backward()
@@ -142,12 +227,12 @@ def train(
     scenario="indoor",
     reduction=16,
     seed=1,
-    epochs=2500,
-    batch_size=200,
+    epochs=None,
+    batch_size=None,
     num_workers=0,
-    peak_lr=2e-3,
-    minimum_lr=5e-5,
-    warmup_epochs=30,
+    peak_lr=None,
+    minimum_lr=None,
+    warmup_epochs=None,
     resume=True,
 ):
     """Train one model and select its best validation checkpoint."""
@@ -162,9 +247,47 @@ def train(
             "reduction must be 4, 8, 16, 32, or 64."
         )
 
-    if warmup_epochs >= epochs:
+    configuration = training_configuration(
+        model_name,
+        epochs=epochs,
+        batch_size=batch_size,
+        peak_lr=peak_lr,
+        minimum_lr=minimum_lr,
+        warmup_epochs=warmup_epochs,
+    )
+
+    epochs = configuration["epochs"]
+    batch_size = configuration["batch_size"]
+    peak_lr = configuration["peak_lr"]
+    minimum_lr = configuration["minimum_lr"]
+    warmup_epochs = configuration["warmup_epochs"]
+    schedule = configuration["schedule"]
+    adam_betas = configuration["adam_betas"]
+
+    if epochs <= 0:
+        raise ValueError("epochs must be positive.")
+
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive.")
+
+    if peak_lr <= 0:
+        raise ValueError("peak_lr must be positive.")
+
+    if schedule == "warmup_cosine":
+        if minimum_lr < 0:
+            raise ValueError(
+                "minimum_lr must be non-negative."
+            )
+
+        if not 0 < warmup_epochs < epochs:
+            raise ValueError(
+                "warmup_epochs must be positive and "
+                "smaller than epochs."
+            )
+
+    elif schedule != "constant":
         raise ValueError(
-            "warmup_epochs must be smaller than epochs."
+            f"Unsupported learning-rate schedule: {schedule}"
         )
 
     set_seed(seed)
@@ -174,11 +297,12 @@ def train(
     )
 
     model_class, checkpoint_model = MODELS[model_name]
-
     model = model_class(reduction).to(device)
+
     optimizer = Adam(
         model.parameters(),
         lr=peak_lr,
+        betas=adam_betas,
     )
 
     settings = {
@@ -193,6 +317,14 @@ def train(
         "minimum_lr": minimum_lr,
         "warmup_epochs": warmup_epochs,
     }
+
+    # Preserve the existing CRNet/LiteCSI checkpoint contract.
+    # DCANet records its distinct STNet training configuration.
+    if model_name == "dcanet":
+        settings.update({
+            "learning_rate_schedule": schedule,
+            "adam_betas": adam_betas,
+        })
 
     checkpoint_dir = (
         Path(output_root)
@@ -271,6 +403,11 @@ def train(
         "Parameters:",
         f"{count_parameters(model):,}",
     )
+    print("Epochs:", epochs)
+    print("Batch size:", batch_size)
+    print("Learning-rate schedule:", schedule)
+    print("Initial learning rate:", peak_lr)
+    print("Adam betas:", adam_betas)
     print(
         "Checkpoint directory:",
         checkpoint_dir,
@@ -280,19 +417,21 @@ def train(
         start_epoch,
         epochs + 1,
     ):
-        # The same epoch receives the same shuffle order
-        # before and after a runtime interruption.
+        # Each epoch receives the same shuffle after resuming.
         train_generator.manual_seed(
             seed + epoch
         )
 
-        lr = learning_rate(
-            epoch,
-            epochs,
-            peak_lr,
-            minimum_lr,
-            warmup_epochs,
-        )
+        if schedule == "constant":
+            lr = peak_lr
+        else:
+            lr = learning_rate(
+                epoch,
+                epochs,
+                peak_lr,
+                minimum_lr,
+                warmup_epochs,
+            )
 
         for group in optimizer.param_groups:
             group["lr"] = lr
