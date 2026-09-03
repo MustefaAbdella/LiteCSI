@@ -1,4 +1,4 @@
-"""Train CRNet and LiteCSI on COST2100."""
+"""Train CRNet, LiteCSI, and DCANet on COST2100."""
 
 import math
 import random
@@ -12,13 +12,18 @@ from torch.utils.data import DataLoader
 
 from data import COST2100Dataset
 from evaluate import count_parameters, evaluate, nmse_db, per_sample_nmse
-from models import CRNetPublished, LiteCSI
+from models import (
+    CRNetPublished,
+    DCANet,
+    LiteCSI,
+)
 
 
 REDUCTIONS = {4, 8, 16, 32, 64}
 
 MODELS = {
     "crnet": (CRNetPublished, "crnet_published"),
+    "dcanet": (DCANet, "dcanet"),
     "litecsi": (LiteCSI, "litecsi"),
 }
 
@@ -149,7 +154,7 @@ def train(
 
     if model_name not in MODELS:
         raise ValueError(
-            "model_name must be 'crnet' or 'litecsi'."
+            "model_name must be 'crnet', 'dcanet', or 'litecsi'."
         )
 
     if reduction not in REDUCTIONS:
