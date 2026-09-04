@@ -487,8 +487,23 @@ def train(
     )
     print("Epochs:", epochs)
     print("Batch size:", batch_size)
+    initial_lr = (
+        peak_lr
+        if schedule == "constant"
+        else learning_rate(
+            1,
+            epochs,
+            peak_lr,
+            minimum_lr,
+            warmup_epochs,
+        )
+    )
+
     print("Learning-rate schedule:", schedule)
-    print("Initial learning rate:", peak_lr)
+    print("Initial learning rate:", initial_lr)
+    print("Peak learning rate:", peak_lr)
+    print("Minimum learning rate:", minimum_lr)
+    print("Warm-up epochs:", warmup_epochs)
     print("Adam betas:", adam_betas)
     print("Initialization:", initialization or "model default")
     print("Experiment:", experiment_name or "default")
