@@ -66,11 +66,39 @@ def set_seed(seed):
     torch.backends.cudnn.benchmark = False
 
 
+def initialize_weights(model, method):
+    """Initialize convolutional and fully connected layers."""
+
+    if method is None:
+        return
+
+    if method != "xavier_uniform":
+        raise ValueError(
+            "initialization must be None or 'xavier_uniform'."
+        )
+
+    for module in model.modules():
+        if isinstance(
+            module,
+            (torch.nn.Conv2d, torch.nn.Linear),
+        ):
+            torch.nn.init.xavier_uniform_(
+                module.weight
+            )
+
+            if module.bias is not None:
+                torch.nn.init.zeros_(module.bias)
+
+
 def learning_rate(epoch, epochs, peak, minimum, warmup):
     """Linear warm-up followed by epoch-wise cosine decay."""
 
     if epoch <= warmup:
-        return peak * epoch / warmup
+        if warmup == 1:
+            return peak
+
+        progress = (epoch - 1) / (warmup - 1)
+        return minimum + (peak - minimum) * progress
 
     progress = (epoch - warmup) / (epochs - warmup)
     cosine = 0.5 * (
@@ -88,6 +116,8 @@ def training_configuration(
     peak_lr=None,
     minimum_lr=None,
     warmup_epochs=None,
+    schedule=None,
+    adam_betas=None,
 ):
     """Resolve model-specific training defaults."""
 
@@ -124,8 +154,16 @@ def training_configuration(
             if warmup_epochs is None
             else warmup_epochs
         ),
-        "schedule": profile["schedule"],
-        "adam_betas": profile["adam_betas"],
+        "schedule": (
+            profile["schedule"]
+            if schedule is None
+            else schedule
+        ),
+        "adam_betas": (
+            profile["adam_betas"]
+            if adam_betas is None
+            else adam_betas
+        ),
     }
 
 
@@ -233,6 +271,10 @@ def train(
     peak_lr=None,
     minimum_lr=None,
     warmup_epochs=None,
+    schedule=None,
+    adam_betas=None,
+    initialization=None,
+    experiment_name=None,
     resume=True,
 ):
     """Train one model and select its best validation checkpoint."""
@@ -254,6 +296,8 @@ def train(
         peak_lr=peak_lr,
         minimum_lr=minimum_lr,
         warmup_epochs=warmup_epochs,
+        schedule=schedule,
+        adam_betas=adam_betas,
     )
 
     epochs = configuration["epochs"]
@@ -272,6 +316,26 @@ def train(
 
     if peak_lr <= 0:
         raise ValueError("peak_lr must be positive.")
+
+    if (
+        not isinstance(adam_betas, tuple)
+        or len(adam_betas) != 2
+        or not all(0.0 <= beta < 1.0 for beta in adam_betas)
+    ):
+        raise ValueError(
+            "adam_betas must contain two values in [0, 1)."
+        )
+
+    if experiment_name is not None:
+        if (
+            not experiment_name
+            or Path(experiment_name).name != experiment_name
+            or experiment_name in {".", ".."}
+        ):
+            raise ValueError(
+                "experiment_name must be a single non-empty "
+                "path component."
+            )
 
     if schedule == "warmup_cosine":
         if minimum_lr < 0:
@@ -297,12 +361,17 @@ def train(
     )
 
     model_class, checkpoint_model = MODELS[model_name]
-    model = model_class(reduction).to(device)
+    model = model_class(reduction)
+    initialize_weights(model, initialization)
+    model = model.to(device)
+
+    adam_eps = 1e-8
 
     optimizer = Adam(
         model.parameters(),
         lr=peak_lr,
         betas=adam_betas,
+        eps=adam_eps,
     )
 
     settings = {
@@ -318,19 +387,32 @@ def train(
         "warmup_epochs": warmup_epochs,
     }
 
-    # Preserve the existing CRNet/LiteCSI checkpoint contract.
-    # DCANet records its distinct STNet training configuration.
+    # Preserve compatibility for existing unnamed experiments.
     if model_name == "dcanet":
         settings.update({
             "learning_rate_schedule": schedule,
             "adam_betas": adam_betas,
         })
 
+    run_name = f"{scenario}_cr{reduction}_seed{seed}"
+
+    if experiment_name is not None:
+        settings.update({
+            "checkpoint_contract_version": 1,
+            "experiment_name": experiment_name,
+            "learning_rate_schedule": schedule,
+            "adam_betas": adam_betas,
+            "adam_eps": adam_eps,
+            "initialization": initialization,
+            "loss": "mse",
+        })
+        run_name = f"{run_name}_{experiment_name}"
+
     checkpoint_dir = (
         Path(output_root)
         / "checkpoints"
         / model_name
-        / f"{scenario}_cr{reduction}_seed{seed}"
+        / run_name
     )
     checkpoint_dir.mkdir(
         parents=True,
@@ -408,6 +490,8 @@ def train(
     print("Learning-rate schedule:", schedule)
     print("Initial learning rate:", peak_lr)
     print("Adam betas:", adam_betas)
+    print("Initialization:", initialization or "model default")
+    print("Experiment:", experiment_name or "default")
     print(
         "Checkpoint directory:",
         checkpoint_dir,
