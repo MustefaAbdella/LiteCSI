@@ -12,7 +12,12 @@ from torch.utils.data import DataLoader
 
 from data import COST2100Dataset
 from evaluate import count_parameters, evaluate, nmse_db, per_sample_nmse
-from models import CRNetPublished, DCANet, LiteCSI
+from models import (
+    CRNetPublished,
+    DCANet,
+    DCANetBaseline1,
+    LiteCSI,
+)
 
 
 REDUCTIONS = {4, 8, 16, 32, 64}
@@ -20,11 +25,24 @@ REDUCTIONS = {4, 8, 16, 32, 64}
 MODELS = {
     "crnet": (CRNetPublished, "crnet_published"),
     "dcanet": (DCANet, "dcanet"),
+    "dcanet_baseline1": (
+        DCANetBaseline1,
+        "dcanet_baseline1",
+    ),
     "litecsi": (LiteCSI, "litecsi"),
 }
 
 TRAINING_PROFILES = {
     "crnet": {
+        "epochs": 2500,
+        "batch_size": 200,
+        "peak_lr": 2e-3,
+        "minimum_lr": 5e-5,
+        "warmup_epochs": 30,
+        "schedule": "warmup_cosine",
+        "adam_betas": (0.9, 0.999),
+    },
+    "dcanet_baseline1": {
         "epochs": 2500,
         "batch_size": 200,
         "peak_lr": 2e-3,
@@ -123,7 +141,8 @@ def training_configuration(
 
     if model_name not in TRAINING_PROFILES:
         raise ValueError(
-            "model_name must be 'crnet', 'dcanet', or 'litecsi'."
+            "model_name must be 'crnet', 'dcanet', "
+            "'dcanet_baseline1', or 'litecsi'."
         )
 
     profile = TRAINING_PROFILES[model_name]
@@ -281,7 +300,8 @@ def train(
 
     if model_name not in MODELS:
         raise ValueError(
-            "model_name must be 'crnet', 'dcanet', or 'litecsi'."
+            "model_name must be 'crnet', 'dcanet', "
+            "'dcanet_baseline1', or 'litecsi'."
         )
 
     if reduction not in REDUCTIONS:
@@ -388,7 +408,7 @@ def train(
     }
 
     # Preserve compatibility for existing unnamed experiments.
-    if model_name == "dcanet":
+    if model_name in {"dcanet", "dcanet_baseline1"}:
         settings.update({
             "learning_rate_schedule": schedule,
             "adam_betas": adam_betas,
