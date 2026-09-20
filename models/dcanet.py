@@ -157,18 +157,19 @@ class LocalAttention(nn.Module):
 
 
 class GlobalAttention(nn.Module):
-    """Original global sub-sampled spatial attention."""
+    """Full-resolution queries attending to spatially reduced context."""
 
     def __init__(
         self,
         num_heads: int = NUM_HEADS,
+        embed_dim: int = SPATIAL_SIZE,
         qkv_bias: bool = True,
     ) -> None:
         super().__init__()
 
-        if SPATIAL_SIZE % num_heads:
+        if embed_dim % num_heads:
             raise ValueError(
-                "SPATIAL_SIZE must be divisible by num_heads."
+                "embed_dim must be divisible by num_heads."
             )
         if SPATIAL_SIZE % WINDOW_SIZE:
             raise ValueError(
@@ -176,82 +177,104 @@ class GlobalAttention(nn.Module):
             )
 
         self.num_heads = num_heads
-        self.summary_size = SPATIAL_SIZE // WINDOW_SIZE
-        self.scale = (SPATIAL_SIZE // num_heads) ** -0.5
+        self.embed_dim = embed_dim
+        self.head_dim = embed_dim // num_heads
+        self.window_size = WINDOW_SIZE
+        self.scale = self.head_dim**-0.5
 
-        self.q = nn.Linear(
-            SPATIAL_SIZE,
-            SPATIAL_SIZE,
+        self.query_projection = nn.Conv2d(
+            CHANNELS,
+            embed_dim,
+            kernel_size=1,
             bias=qkv_bias,
         )
-        self.kv = nn.Linear(
-            self.summary_size,
-            2 * self.summary_size,
+        self.spatial_reduction = nn.Conv2d(
+            CHANNELS,
+            embed_dim,
+            kernel_size=self.window_size,
+            stride=self.window_size,
             bias=qkv_bias,
         )
-        self.proj = nn.Linear(SPATIAL_SIZE, SPATIAL_SIZE)
-        self.sr = nn.Conv2d(
-            CHANNELS,
-            CHANNELS,
-            WINDOW_SIZE,
-            stride=WINDOW_SIZE,
+        self.norm = nn.LayerNorm(embed_dim, eps=1e-6)
+        self.key_value_projection = nn.Linear(
+            embed_dim,
+            2 * embed_dim,
+            bias=qkv_bias,
         )
-        self.norm = nn.LayerNorm(self.summary_size)
+        self.output_projection = nn.Conv2d(
+            embed_dim,
+            CHANNELS,
+            kernel_size=1,
+            bias=True,
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         _check_feature_map(x)
 
-        batch, channels, height, width = x.shape
+        batch, _, height, width = x.shape
 
-        query = self.q(x).reshape(
-            batch,
-            channels,
-            -1,
-            self.summary_size,
-            self.summary_size,
-        )
-        query = query.permute(0, 1, 3, 2, 4)
+        if (
+            height % self.window_size
+            or width % self.window_size
+        ):
+            raise ValueError(
+                "Feature-map dimensions must be divisible "
+                "by window_size."
+            )
 
-        summary = self.sr(x).reshape(
+        query_tokens = height * width
+        query = self.query_projection(x)
+        query = query.flatten(2).transpose(1, 2)
+        query = query.reshape(
             batch,
-            channels,
-            -1,
-            self.summary_size,
-            self.summary_size,
-        )
-        summary = self.norm(summary)
+            query_tokens,
+            self.num_heads,
+            self.head_dim,
+        ).permute(0, 2, 1, 3)
 
-        key_value = self.kv(summary).reshape(
+        reduced = self.spatial_reduction(x)
+        reduced_height, reduced_width = reduced.shape[2:]
+
+        if (
+            reduced_height != height // self.window_size
+            or reduced_width != width // self.window_size
+        ):
+            raise RuntimeError(
+                "Spatial reduction produced an unexpected shape."
+            )
+
+        global_tokens = reduced_height * reduced_width
+        reduced = reduced.flatten(2).transpose(1, 2)
+        reduced = self.norm(reduced)
+
+        key_value = self.key_value_projection(reduced)
+        key_value = key_value.reshape(
             batch,
-            channels,
-            -1,
+            global_tokens,
             2,
-            self.summary_size,
-            self.summary_size,
-        )
-        key_value = key_value.permute(
-            3,
-            0,
-            1,
-            4,
-            2,
-            5,
-        )
+            self.num_heads,
+            self.head_dim,
+        ).permute(2, 0, 3, 1, 4)
         key, value = key_value.unbind(0)
 
         attention = (
             query @ key.transpose(-2, -1)
         ) * self.scale
         attention = attention.softmax(dim=-1)
+        output = attention @ value
 
-        output = (attention @ value).transpose(1, 2)
-        output = output.reshape(
+        output = output.permute(0, 2, 1, 3).reshape(
             batch,
-            channels,
+            query_tokens,
+            self.embed_dim,
+        )
+        output = output.transpose(1, 2).reshape(
+            batch,
+            self.embed_dim,
             height,
             width,
         )
-        return self.proj(output)
+        return self.output_projection(output)
 
 
 class MLP(nn.Module):
@@ -285,8 +308,8 @@ class STB(nn.Module):
         self.mlp1 = MLP()
         self.norm3 = nn.LayerNorm(SPATIAL_SIZE, eps=1e-6)
         self.global_attention = GlobalAttention(
-            num_heads,
-            qkv_bias,
+            num_heads=num_heads,
+            qkv_bias=qkv_bias,
         )
         self.norm4 = nn.LayerNorm(SPATIAL_SIZE, eps=1e-6)
         self.mlp2 = MLP()

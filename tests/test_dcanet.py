@@ -77,63 +77,51 @@ def reference_local_attention(module, x):
 
 
 def reference_global_attention(module, x):
-    batch, channels, height, width = x.shape
-    summary_size = module.summary_size
+    batch, _, height, width = x.shape
+    query_tokens = height * width
 
-    query = module.q(x)
+    query = module.query_projection(x)
+    query = query.flatten(2).transpose(1, 2)
     query = query.reshape(
         batch,
-        channels,
-        -1,
-        summary_size,
-        summary_size,
-    )
-    query = query.permute(0, 1, 3, 2, 4)
+        query_tokens,
+        module.num_heads,
+        module.head_dim,
+    ).permute(0, 2, 1, 3)
 
-    summary = module.sr(x)
-    summary = summary.reshape(
-        batch,
-        channels,
-        -1,
-        summary_size,
-        summary_size,
-    )
-    summary = module.norm(summary)
+    reduced = module.spatial_reduction(x)
+    global_tokens = reduced.shape[2] * reduced.shape[3]
+    reduced = reduced.flatten(2).transpose(1, 2)
+    reduced = module.norm(reduced)
 
-    key_value = module.kv(summary)
+    key_value = module.key_value_projection(reduced)
     key_value = key_value.reshape(
         batch,
-        channels,
-        -1,
+        global_tokens,
         2,
-        summary_size,
-        summary_size,
-    )
-    key_value = key_value.permute(
-        3,
-        0,
-        1,
-        4,
-        2,
-        5,
-    )
-
-    key, value = key_value[0], key_value[1]
+        module.num_heads,
+        module.head_dim,
+    ).permute(2, 0, 3, 1, 4)
+    key, value = key_value.unbind(0)
 
     attention = (
         query @ key.transpose(-2, -1)
     ) * module.scale
     attention = attention.softmax(dim=-1)
-
     output = attention @ value
+
+    output = output.permute(0, 2, 1, 3).reshape(
+        batch,
+        query_tokens,
+        module.embed_dim,
+    )
     output = output.transpose(1, 2).reshape(
         batch,
-        channels,
+        module.embed_dim,
         height,
         width,
     )
-
-    return module.proj(output)
+    return module.output_projection(output)
 
 
 def test_local_attention_reference_equivalence():
@@ -205,12 +193,20 @@ def test_stb_contract_and_backward():
     assert sum(
         parameter.numel()
         for parameter in block.parameters()
-    ) == 11_122
+    ) == 15_170
 
     assert block.norm1.normalized_shape == (32,)
     assert block.norm1.eps == 1e-6
-    assert block.global_attention.norm.eps == 1e-5
-    assert block.global_attention.sr.bias is not None
+    assert block.global_attention.norm.eps == 1e-6
+    assert block.global_attention.embed_dim == 32
+    assert block.global_attention.head_dim == 8
+    assert block.global_attention.window_size == 8
+    assert block.global_attention.query_projection.kernel_size == (1, 1)
+    assert block.global_attention.spatial_reduction.kernel_size == (8, 8)
+    assert block.global_attention.spatial_reduction.stride == (8, 8)
+    assert block.global_attention.spatial_reduction.bias is not None
+    assert block.global_attention.key_value_projection.in_features == 32
+    assert block.global_attention.key_value_projection.out_features == 64
     assert block.local_attention.qkv.bias is not None
 
 
@@ -429,7 +425,7 @@ def test_dcanet_encoder_backward():
 
     assert encoder.frontend.fusion.weight.grad is not None
     assert encoder.stb.local_attention.qkv.weight.grad is not None
-    assert encoder.stb.global_attention.kv.weight.grad is not None
+    assert encoder.stb.global_attention.key_value_projection.weight.grad is not None
     assert encoder.upsample.weight.grad is not None
     assert encoder.downsample.weight.grad is not None
     assert encoder.compression.weight.grad is not None
@@ -437,7 +433,7 @@ def test_dcanet_encoder_backward():
     assert sum(
         parameter.numel()
         for parameter in encoder.parameters()
-    ) == 274_028
+    ) == 278_076
 
 
 def test_dcanet_encoder_rejects_invalid_reduction():
@@ -696,7 +692,7 @@ def test_dcanet_decoder_intermediate_contract():
     assert sum(
         parameter.numel()
         for parameter in decoder.parameters()
-    ) == 276_617
+    ) == 280_665
 
 
 def test_decoder_uses_one_stb_twice():
@@ -760,7 +756,7 @@ def test_dcanet_decoder_backward():
     assert decoder.cnn_stem[2].fusion[0].weight.grad is not None
     assert decoder.transformer_entry.weight.grad is not None
     assert decoder.stb.local_attention.qkv.weight.grad is not None
-    assert decoder.stb.global_attention.kv.weight.grad is not None
+    assert decoder.stb.global_attention.key_value_projection.weight.grad is not None
     assert decoder.upsample.weight.grad is not None
     assert decoder.downsample.weight.grad is not None
 
@@ -886,7 +882,7 @@ def test_dcanet_complete_adam_update():
     assert sum(
         parameter.numel()
         for parameter in model.parameters()
-    ) == 550_645
+    ) == 558_741
 
 
 def test_dcanet_initialization_contract():
