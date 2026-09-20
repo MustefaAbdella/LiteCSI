@@ -38,15 +38,14 @@ class AsymmetricDilatedFrontend(nn.Module):
         self.main_branch = nn.Sequential(
             nn.Conv2d(CHANNELS, CHANNELS, 5, padding=2),
             nn.PReLU(CHANNELS, init=0.3),
-            nn.Conv2d(CHANNELS, CHANNELS, (3, 1), padding=(1, 0)),
+            ConvBN(CHANNELS, CHANNELS, (3, 1)),
             nn.PReLU(CHANNELS, init=0.3),
-            nn.Conv2d(CHANNELS, CHANNELS, (1, 3), padding=(0, 1)),
+            ConvBN(CHANNELS, CHANNELS, (1, 3)),
             nn.PReLU(CHANNELS, init=0.3),
-            nn.Conv2d(
+            ConvBN(
                 CHANNELS,
                 CHANNELS,
                 3,
-                padding=2,
                 dilation=2,
             ),
         )
@@ -378,15 +377,16 @@ class ConvBN(nn.Sequential):
         kernel_size: int | tuple[int, int],
         *,
         stride: int = 1,
+        dilation: int = 1,
         groups: int = 1,
     ) -> None:
         if isinstance(kernel_size, int):
             padding: int | tuple[int, int] = (
-                kernel_size - 1
-            ) // 2
+                dilation * (kernel_size - 1) // 2
+            )
         else:
             padding = tuple(
-                (size - 1) // 2
+                dilation * (size - 1) // 2
                 for size in kernel_size
             )
 
@@ -397,6 +397,7 @@ class ConvBN(nn.Sequential):
                 kernel_size,
                 stride=stride,
                 padding=padding,
+                dilation=dilation,
                 groups=groups,
                 bias=False,
             ),
