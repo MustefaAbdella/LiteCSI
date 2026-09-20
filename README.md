@@ -1,29 +1,38 @@
 # LiteCSI
 
-LiteCSI is a compact research implementation for neural CSI feedback
+This repository contains DCANet model variants for neural CSI feedback
 using the COST2100 dataset.
 
-The retained comparison models are CRNet, CsiNet, and the proposed
-LiteCSI architecture. CRNet is implemented first.
+## Models
+
+- `dcanet`: the primary architecture with a nonlinear 5x5-headed
+  asymmetric-dilated encoder frontend.
+- `dcanet_baseline1`: the frozen full-query-GSA baseline with its
+  original frontend retained for checkpoint compatibility.
 
 ## Repository structure
 
-    LiteCSI/
-    ├── README.md
-    ├── requirements.txt
-    ├── data.py
-    ├── models.py
-    ├── train.py
-    ├── evaluate.py
-    └── tests/
-        └── test_litecsi.py
-
-`quantize.py` will be added only when quantization begins.
+```text
+LiteCSI/
+├── README.md
+├── requirements.txt
+├── data.py
+├── evaluate.py
+├── train.py
+├── models/
+│   ├── __init__.py
+│   ├── dcanet.py
+│   └── dcanet_baseline1.py
+└── tests/
+    ├── test_core.py
+    ├── test_dcanet.py
+    └── test_dcanet_baseline1.py
+```
 
 ## Data protocol
 
-COST2100 tensors are loaded directly in their original `[0,1]` range.
-No channel-wise standardization is applied.
+COST2100 tensors are loaded in their preprocessed `[0,1]` range with
+shape `2 x 32 x 32`. No channel-wise standardization is applied.
 
 | Split | Samples |
 |---|---:|
@@ -31,11 +40,9 @@ No channel-wise standardization is applied.
 | Validation | 30,000 |
 | Test | 20,000 |
 
-The test split is never used during training or checkpoint selection.
+The test split is not used during training or checkpoint selection.
 
-## CRNet protocol
-
-CRNet uses its published sigmoid output and mean squared error loss.
+## Compression ratios
 
 | Compression ratio | Reduction | Latent dimension |
 |---|---:|---:|
@@ -45,35 +52,36 @@ CRNet uses its published sigmoid output and mean squared error loss.
 | 1/32 | 32 | 64 |
 | 1/64 | 64 | 32 |
 
-Validation NMSE selects `best.pth`. The latest training state is stored
-in `last.pth` for safe resume.
+## Training
 
-## NMSE evaluation
+```python
+from train import train
+
+result = train(
+    data_root="/path/to/COST2100",
+    output_root="/path/to/output",
+    model_name="dcanet",
+    scenario="indoor",
+    reduction=16,
+    experiment_name="nonlinear_head5x5",
+    resume=True,
+)
+```
+
+Use a new experiment name for the modified primary model. Its frontend
+is not compatible with checkpoints created by the earlier architecture.
+
+Validation NMSE selects `best.pth`. The latest optimization state is
+stored in `last.pth` for safe resume.
+
+## Evaluation
 
 Before NMSE calculation, `0.5` is subtracted from the reconstruction
 and target. Per-sample linear NMSE values are averaged before conversion
 to decibels.
 
-## Training
-
-    from train import train
-
-    result = train(
-        data_root="/path/to/COST2100",
-        output_root="/path/to/LiteCSI-output",
-        scenario="indoor",
-        reduction=16,
-    )
-
-Checkpoints are stored under:
-
-    checkpoints/crnet/indoor_cr16_seed1/
-
 ## Tests
 
-Run:
-
-    python -m pytest -q
-
-The three tests cover raw data loading, all CRNet compression ratios,
-backpropagation, centered NMSE, and checkpoint save/resume.
+```bash
+python -m pytest -q
+```

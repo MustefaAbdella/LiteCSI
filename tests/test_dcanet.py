@@ -262,9 +262,9 @@ def test_asymmetric_dilated_frontend_contract():
     assert sum(
         parameter.numel()
         for parameter in frontend.parameters()
-    ) == 266
+    ) == 374
 
-    assert len(frontend.main_branch) == 3
+    assert len(frontend.main_branch) == 7
     assert frontend.activation.num_parameters == 34
     assert frontend.fusion.in_channels == 34
     assert frontend.fusion.out_channels == 2
@@ -273,23 +273,43 @@ def test_asymmetric_dilated_frontend_contract():
 def test_frontend_primitive_configuration():
     frontend = AsymmetricDilatedFrontend()
 
-    first = frontend.main_branch[0]
-    second = frontend.main_branch[1]
-    dilated = frontend.main_branch[2]
+    head = frontend.main_branch[0]
+    head_activation = frontend.main_branch[1]
+    vertical = frontend.main_branch[2]
+    vertical_activation = frontend.main_branch[3]
+    horizontal = frontend.main_branch[4]
+    horizontal_activation = frontend.main_branch[5]
+    dilated = frontend.main_branch[6]
     parallel = frontend.parallel_branch
     fusion = frontend.fusion
 
-    assert first.kernel_size == (3, 1)
-    assert first.padding == (1, 0)
-    assert first.dilation == (1, 1)
+    assert head.kernel_size == (5, 5)
+    assert head.padding == (2, 2)
+    assert head.dilation == (1, 1)
 
-    assert second.kernel_size == (1, 3)
-    assert second.padding == (0, 1)
-    assert second.dilation == (1, 1)
+    assert vertical.kernel_size == (3, 1)
+    assert vertical.padding == (1, 0)
+    assert vertical.dilation == (1, 1)
+
+    assert horizontal.kernel_size == (1, 3)
+    assert horizontal.padding == (0, 1)
+    assert horizontal.dilation == (1, 1)
 
     assert dilated.kernel_size == (3, 3)
     assert dilated.padding == (2, 2)
     assert dilated.dilation == (2, 2)
+
+    for activation in (
+        head_activation,
+        vertical_activation,
+        horizontal_activation,
+    ):
+        assert isinstance(activation, torch.nn.PReLU)
+        assert activation.num_parameters == 2
+        torch.testing.assert_close(
+            activation.weight,
+            torch.full((2,), 0.3),
+        )
 
     assert parallel.kernel_size == (1, 1)
     assert parallel.in_channels == 2
@@ -300,8 +320,9 @@ def test_frontend_primitive_configuration():
     assert fusion.out_channels == 2
 
     for convolution in [
-        first,
-        second,
+        head,
+        vertical,
+        horizontal,
         dilated,
         parallel,
         fusion,
@@ -416,7 +437,7 @@ def test_dcanet_encoder_backward():
     assert sum(
         parameter.numel()
         for parameter in encoder.parameters()
-    ) == 273_920
+    ) == 274_028
 
 
 def test_dcanet_encoder_rejects_invalid_reduction():
@@ -865,7 +886,7 @@ def test_dcanet_complete_adam_update():
     assert sum(
         parameter.numel()
         for parameter in model.parameters()
-    ) == 550_537
+    ) == 550_645
 
 
 def test_dcanet_initialization_contract():
@@ -873,13 +894,21 @@ def test_dcanet_initialization_contract():
 
     model = DCANet(16)
 
-    torch.testing.assert_close(
-        model.encoder.frontend.activation.weight,
-        torch.full(
-            (34,),
-            0.3,
-        ),
-    )
+    frontend = model.encoder.frontend
+
+    for activation in (
+        frontend.main_branch[1],
+        frontend.main_branch[3],
+        frontend.main_branch[5],
+        frontend.activation,
+    ):
+        torch.testing.assert_close(
+            activation.weight,
+            torch.full_like(
+                activation.weight,
+                0.3,
+            ),
+        )
 
     batch_norms = [
         module

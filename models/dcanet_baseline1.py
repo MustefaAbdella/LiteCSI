@@ -11,7 +11,6 @@ from .dcanet import (
     SPATIAL_SIZE,
     SUPPORTED_REDUCTIONS,
     WINDOW_SIZE,
-    AsymmetricDilatedFrontend,
     ConvBN,
     CRBlock,
     LocalAttention,
@@ -22,6 +21,38 @@ from .dcanet import (
 
 
 EMBED_DIM = SPATIAL_SIZE
+
+
+class BaselineAsymmetricDilatedFrontend(nn.Module):
+    """Original frontend retained for checkpoint compatibility."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.main_branch = nn.Sequential(
+            nn.Conv2d(CHANNELS, CHANNELS, (3, 1), padding=(1, 0)),
+            nn.Conv2d(CHANNELS, CHANNELS, (1, 3), padding=(0, 1)),
+            nn.Conv2d(
+                CHANNELS,
+                CHANNELS,
+                3,
+                padding=2,
+                dilation=2,
+            ),
+        )
+        self.parallel_branch = nn.Conv2d(CHANNELS, 32, 1)
+        self.activation = nn.PReLU(34, init=0.3)
+        self.fusion = nn.Conv2d(34, CHANNELS, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        _check_feature_map(x)
+        features = torch.cat(
+            (
+                self.main_branch(x),
+                self.parallel_branch(x),
+            ),
+            dim=1,
+        )
+        return self.fusion(self.activation(features))
 
 
 class GlobalAttention(nn.Module):
@@ -182,7 +213,7 @@ class DCANetBaseline1Encoder(nn.Module):
         self.reduction = reduction
         self.latent_dim = _latent_dim(reduction)
 
-        self.frontend = AsymmetricDilatedFrontend()
+        self.frontend = BaselineAsymmetricDilatedFrontend()
         self.stb = STB()
         self.pre_scale_norm = nn.LayerNorm(SPATIAL_SIZE, eps=1e-6)
         self.upsample = nn.ConvTranspose2d(

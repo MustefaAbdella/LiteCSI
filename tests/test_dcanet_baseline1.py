@@ -1,6 +1,5 @@
 import torch
 
-from models.dcanet import DCANet
 from models.dcanet_baseline1 import (
     DCANetBaseline1,
     GlobalAttention,
@@ -85,18 +84,20 @@ def test_global_attention_configuration():
     assert module.output_projection.out_channels == 2
 
 
-def test_only_global_attention_state_structure_changes():
-    original = DCANet(16)
-    baseline = DCANetBaseline1(16)
+def test_baseline_frontend_checkpoint_contract():
+    frontend = DCANetBaseline1(16).encoder.frontend
 
-    def non_global_shapes(model):
-        return {
-            name: parameter.shape
-            for name, parameter in model.state_dict().items()
-            if ".global_attention." not in name
-        }
-
-    assert non_global_shapes(original) == non_global_shapes(baseline)
+    assert len(frontend.main_branch) == 3
+    assert frontend.main_branch[0].kernel_size == (3, 1)
+    assert frontend.main_branch[1].kernel_size == (1, 3)
+    assert frontend.main_branch[2].kernel_size == (3, 3)
+    assert frontend.main_branch[2].dilation == (2, 2)
+    assert frontend.parallel_branch.out_channels == 32
+    assert frontend.activation.num_parameters == 34
+    assert sum(
+        parameter.numel()
+        for parameter in frontend.parameters()
+    ) == 266
 
 
 def test_complete_model_contract_and_parameter_count():

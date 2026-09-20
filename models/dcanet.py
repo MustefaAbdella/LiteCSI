@@ -31,13 +31,17 @@ def _latent_dim(reduction: int) -> int:
 
 
 class AsymmetricDilatedFrontend(nn.Module):
-    """Full-resolution asymmetric and dilated feature extraction."""
+    """Extract nonlinear local and dilated features at full resolution."""
 
     def __init__(self) -> None:
         super().__init__()
         self.main_branch = nn.Sequential(
+            nn.Conv2d(CHANNELS, CHANNELS, 5, padding=2),
+            nn.PReLU(CHANNELS, init=0.3),
             nn.Conv2d(CHANNELS, CHANNELS, (3, 1), padding=(1, 0)),
+            nn.PReLU(CHANNELS, init=0.3),
             nn.Conv2d(CHANNELS, CHANNELS, (1, 3), padding=(0, 1)),
+            nn.PReLU(CHANNELS, init=0.3),
             nn.Conv2d(
                 CHANNELS,
                 CHANNELS,
