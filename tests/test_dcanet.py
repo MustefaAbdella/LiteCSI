@@ -258,7 +258,7 @@ def test_asymmetric_dilated_frontend_contract():
     assert sum(
         parameter.numel()
         for parameter in frontend.parameters()
-    ) == 374
+    ) == 380
 
     assert len(frontend.main_branch) == 7
     assert frontend.activation.num_parameters == 34
@@ -271,11 +271,14 @@ def test_frontend_primitive_configuration():
 
     head = frontend.main_branch[0]
     head_activation = frontend.main_branch[1]
-    vertical = frontend.main_branch[2]
+    vertical_block = frontend.main_branch[2]
+    vertical = vertical_block[0]
     vertical_activation = frontend.main_branch[3]
-    horizontal = frontend.main_branch[4]
+    horizontal_block = frontend.main_branch[4]
+    horizontal = horizontal_block[0]
     horizontal_activation = frontend.main_branch[5]
-    dilated = frontend.main_branch[6]
+    dilated_block = frontend.main_branch[6]
+    dilated = dilated_block[0]
     parallel = frontend.parallel_branch
     fusion = frontend.fusion
 
@@ -315,19 +318,34 @@ def test_frontend_primitive_configuration():
     assert fusion.in_channels == 34
     assert fusion.out_channels == 2
 
-    for convolution in [
-        head,
+    assert head.bias is not None
+    assert parallel.bias is not None
+    assert fusion.bias is not None
+
+    for convolution in (
         vertical,
         horizontal,
         dilated,
-        parallel,
-        fusion,
-    ]:
-        assert convolution.bias is not None
+    ):
+        assert convolution.bias is None
 
-    assert not any(
-        isinstance(module, torch.nn.BatchNorm2d)
+    batch_norms = [
+        module
         for module in frontend.modules()
+        if isinstance(module, torch.nn.BatchNorm2d)
+    ]
+    assert batch_norms == [
+        vertical_block[1],
+        horizontal_block[1],
+        dilated_block[1],
+    ]
+    assert all(
+        norm.num_features == 2
+        and norm.eps == 1e-5
+        and norm.momentum == 0.1
+        and norm.affine
+        and norm.track_running_stats
+        for norm in batch_norms
     )
 
 
@@ -433,7 +451,7 @@ def test_dcanet_encoder_backward():
     assert sum(
         parameter.numel()
         for parameter in encoder.parameters()
-    ) == 278_076
+    ) == 278_082
 
 
 def test_dcanet_encoder_rejects_invalid_reduction():
@@ -471,6 +489,17 @@ def test_convbn_same_padding_contract():
             output = block.eval()(source)
 
         assert output.shape == source.shape
+
+    dilated = ConvBN(2, 2, 3, dilation=2)
+    convolution = dilated[0]
+    assert convolution.padding == (2, 2)
+    assert convolution.dilation == (2, 2)
+    assert convolution.bias is None
+
+    with torch.inference_mode():
+        output = dilated.eval()(source)
+
+    assert output.shape == source.shape
 
 
 def test_crblock_primitive_contract():
@@ -882,7 +911,7 @@ def test_dcanet_complete_adam_update():
     assert sum(
         parameter.numel()
         for parameter in model.parameters()
-    ) == 558_741
+    ) == 558_747
 
 
 def test_dcanet_initialization_contract():
@@ -912,7 +941,7 @@ def test_dcanet_initialization_contract():
         if isinstance(module, torch.nn.BatchNorm2d)
     ]
 
-    assert len(batch_norms) == 7
+    assert len(batch_norms) == 10
 
     for norm in batch_norms:
         torch.testing.assert_close(
