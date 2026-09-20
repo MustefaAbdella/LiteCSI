@@ -36,13 +36,13 @@ TRAINING_PROFILES = {
         "adam_betas": (0.9, 0.999),
     },
     "dcanet": {
-        "epochs": 1000,
+        "epochs": 2500,
         "batch_size": 200,
-        "peak_lr": 1e-3,
-        "minimum_lr": 1e-3,
-        "warmup_epochs": 0,
-        "schedule": "constant",
-        "adam_betas": (0.5, 0.999),
+        "peak_lr": 2e-3,
+        "minimum_lr": 5e-5,
+        "warmup_epochs": 30,
+        "schedule": "warmup_cosine",
+        "adam_betas": (0.9, 0.999),
     },
 }
 

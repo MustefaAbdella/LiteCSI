@@ -1021,21 +1021,42 @@ def test_dcanet_package_and_training_registration():
         "dcanet",
     )
 
-def test_dcanet_stnet_training_profile():
-    from train import training_configuration
+def test_dcanet_training_profile():
+    from train import learning_rate, training_configuration
 
     configuration = training_configuration("dcanet")
 
     assert configuration == {
-        "epochs": 1000,
+        "epochs": 2500,
         "batch_size": 200,
-        "peak_lr": 1e-3,
-        "minimum_lr": 1e-3,
-        "warmup_epochs": 0,
-        "schedule": "constant",
-        "adam_betas": (0.5, 0.999),
+        "peak_lr": 2e-3,
+        "minimum_lr": 5e-5,
+        "warmup_epochs": 30,
+        "schedule": "warmup_cosine",
+        "adam_betas": (0.9, 0.999),
     }
 
-    for epoch in (1, 30, 100, 500, 1000):
-        assert configuration["peak_lr"] == 1e-3
-        assert configuration["schedule"] == "constant"
+    assert learning_rate(
+        1,
+        2500,
+        2e-3,
+        5e-5,
+        30,
+    ) == 5e-5
+    assert learning_rate(
+        30,
+        2500,
+        2e-3,
+        5e-5,
+        30,
+    ) == 2e-3
+    assert abs(
+        learning_rate(
+            2500,
+            2500,
+            2e-3,
+            5e-5,
+            30,
+        )
+        - 5e-5
+    ) < 1e-15
