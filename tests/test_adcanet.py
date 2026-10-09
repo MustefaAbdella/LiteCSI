@@ -1,216 +1,96 @@
-import pytest
 import torch
 
-from models.adcanet import (
-    ADCANet,
-    ADCANetDecoder,
-    ADCANetEncoder,
-    GlobalSubsampledAttention,
-    LocalGroupedSelfAttention,
-)
+from models.adcanet import ADCANet, STNetFrontend
+from models.dcanet import DCANet
 
 
-def test_local_attention_window_contract():
-    attention = LocalGroupedSelfAttention()
+def test_stnet_frontend_contract():
+    frontend = STNetFrontend()
 
-    assert attention.window_size == 8
-    assert attention.num_heads == 4
-    assert attention.head_dim == 2
-    assert attention.scale == 2 ** -0.5
+    assert len(frontend) == 2
+    assert isinstance(frontend[0], torch.nn.Conv2d)
+    assert isinstance(frontend[1], torch.nn.Conv2d)
 
-    assert (
-        attention.qkv_projection.in_features
-        == 8
+    assert frontend[0].in_channels == 2
+    assert frontend[0].out_channels == 16
+    assert frontend[0].kernel_size == (1, 1)
+    assert frontend[0].stride == (1, 1)
+
+    assert frontend[1].in_channels == 16
+    assert frontend[1].out_channels == 2
+    assert frontend[1].kernel_size == (5, 5)
+    assert frontend[1].stride == (1, 1)
+    assert frontend[1].padding == (2, 2)
+
+    assert not any(
+        isinstance(
+            module,
+            (
+                torch.nn.BatchNorm2d,
+                torch.nn.PReLU,
+                torch.nn.ReLU,
+                torch.nn.GELU,
+            ),
+        )
+        for module in frontend.modules()
     )
-    assert (
-        attention.qkv_projection.out_features
-        == 24
-    )
-
-    assert (
-        attention.output_projection.in_features
-        == 8
-    )
-    assert (
-        attention.output_projection.out_features
-        == 8
-    )
 
 
-def test_local_attention_window_isolation():
+def test_parameterized_body_matches_dcanet():
+    model = ADCANet(reduction=16)
+    reference = DCANet(reduction=16)
+
+    model_contract = {
+        name: tuple(parameter.shape)
+        for name, parameter in model.named_parameters()
+        if not name.startswith("encoder.frontend.")
+    }
+
+    reference_contract = {
+        name: tuple(parameter.shape)
+        for name, parameter in reference.named_parameters()
+        if not name.startswith("encoder.frontend.")
+    }
+
+    assert model_contract == reference_contract
+    assert type(model.encoder.stb) is type(reference.encoder.stb)
+    assert type(model.decoder) is type(reference.decoder)
+
+
+def test_encoder_residual_uses_raw_input():
     torch.manual_seed(1)
 
-    attention = (
-        LocalGroupedSelfAttention()
-        .eval()
+    encoder = ADCANet(reduction=16).encoder.eval()
+
+    torch.nn.init.zeros_(encoder.upsample.weight)
+    torch.nn.init.zeros_(encoder.upsample.bias)
+    torch.nn.init.zeros_(encoder.downsample.weight)
+    torch.nn.init.zeros_(encoder.downsample.bias)
+
+    captured = {}
+
+    def capture_norm_input(module, inputs):
+        del module
+        captured["value"] = inputs[0].detach().clone()
+
+    handle = encoder.output_norm.register_forward_pre_hook(
+        capture_norm_input
     )
 
-    reference = torch.zeros(
-        1,
-        2,
-        32,
-        32,
-    )
-
-    modified = reference.clone()
-    modified[:, :, 0:8, 0:8] = 1.0
+    source = torch.rand(1, 2, 32, 32)
 
     with torch.inference_mode():
-        reference_output = attention(
-            reference
-        )
-        modified_output = attention(
-            modified
-        )
+        encoder(source)
 
-    difference = (
-        modified_output
-        - reference_output
-    ).abs()
+    handle.remove()
 
-    assert (
-        difference[:, :, 0:8, 0:8]
-        .max()
-        .item()
-        > 0
-    )
-
-    outside_mask = torch.ones_like(
-        difference,
-        dtype=torch.bool,
-    )
-    outside_mask[:, :, 0:8, 0:8] = False
-
-    assert (
-        difference[outside_mask]
-        .max()
-        .item()
-        == 0
-    )
+    assert torch.equal(captured["value"], source)
 
 
-def test_global_attention_contract():
+def test_adcanet_shapes_and_backward():
     torch.manual_seed(1)
 
-    attention = (
-        GlobalSubsampledAttention()
-        .eval()
-    )
-
-    source = torch.randn(
-        2,
-        2,
-        32,
-        32,
-    )
-
-    with torch.inference_mode():
-        reduced = (
-            attention.spatial_reduction(
-                source
-            )
-        )
-        output = attention(source)
-
-    assert reduced.shape == (
-        2,
-        32,
-        4,
-        4,
-    )
-    assert output.shape == source.shape
-
-    assert attention.num_heads == 4
-    assert attention.embed_dim == 32
-    assert attention.head_dim == 8
-
-    assert (
-        attention
-        .query_projection
-        .kernel_size
-        == (1, 1)
-    )
-
-    assert (
-        attention
-        .spatial_reduction
-        .kernel_size
-        == (8, 8)
-    )
-
-    assert (
-        attention
-        .spatial_reduction
-        .stride
-        == (8, 8)
-    )
-
-    assert (
-        attention
-        .key_value_projection
-        .in_features
-        == 32
-    )
-
-    assert (
-        attention
-        .key_value_projection
-        .out_features
-        == 64
-    )
-
-
-@pytest.mark.parametrize(
-    ("reduction", "latent_dimension"),
-    [
-        (4, 512),
-        (8, 256),
-        (16, 128),
-        (32, 64),
-        (64, 32),
-    ],
-)
-def test_adcanet_reduction_contract(
-    reduction,
-    latent_dimension,
-):
-    torch.manual_seed(1)
-
-    model = ADCANet(
-        reduction=reduction,
-    ).eval()
-
-    source = torch.rand(
-        1,
-        2,
-        32,
-        32,
-    )
-
-    with torch.inference_mode():
-        latent = model.encoder(source)
-        output = model.decoder(latent)
-
-    assert model.reduction == reduction
-    assert model.latent_dim == latent_dimension
-    assert latent.shape == (
-        1,
-        latent_dimension,
-    )
-    assert output.shape == source.shape
-    assert torch.isfinite(latent).all()
-    assert torch.isfinite(output).all()
-    assert output.min() >= 0
-    assert output.max() <= 1
-
-
-def test_adcanet_complete_backward():
-    torch.manual_seed(1)
-
-    model = ADCANet(
-        reduction=16,
-    )
-
+    model = ADCANet(reduction=16)
     source = torch.rand(
         2,
         2,
@@ -219,79 +99,30 @@ def test_adcanet_complete_backward():
         requires_grad=True,
     )
 
-    output = model(source)
+    latent = model.encoder(source)
+    output = model.decoder(latent)
     loss = output.square().mean()
     loss.backward()
 
+    assert latent.shape == (2, 128)
     assert output.shape == source.shape
     assert torch.isfinite(output).all()
     assert torch.isfinite(loss)
-
     assert source.grad is not None
     assert torch.isfinite(source.grad).all()
 
-    assert (
-        model.encoder
-        .stb
-        .local_attention
-        .qkv_projection
-        .weight
-        .grad
-        is not None
-    )
 
-    assert (
-        model.encoder
-        .stb
-        .global_attention
-        .key_value_projection
-        .weight
-        .grad
-        is not None
-    )
-
-    assert (
-        model.encoder
-        .compression
-        .weight
-        .grad
-        is not None
-    )
-
-    assert (
-        model.decoder
-        .expansion
-        .weight
-        .grad
-        is not None
-    )
+def test_adcanet_parameter_count():
+    model = ADCANet(reduction=16)
 
     assert sum(
         parameter.numel()
         for parameter in model.parameters()
-    ) == 550_875
-
-
-def test_adcanet_encoder_decoder_types():
-    model = ADCANet(
-        reduction=16,
-    )
-
-    assert isinstance(
-        model.encoder,
-        ADCANetEncoder,
-    )
-
-    assert isinstance(
-        model.decoder,
-        ADCANetDecoder,
-    )
+    ) == 559_217
 
 
 def test_adcanet_package_export():
-    from models import (
-        ADCANet as ExportedADCANet,
-    )
+    from models import ADCANet as ExportedADCANet
 
     assert ExportedADCANet is ADCANet
 
@@ -302,9 +133,7 @@ def test_adcanet_training_configuration():
         resolve_configuration,
     )
 
-    configuration = (
-        resolve_configuration()
-    )
+    configuration = resolve_configuration()
 
     assert configuration == {
         "epochs": 2500,

@@ -510,7 +510,7 @@ def train(
     adam_betas: tuple[float, float] | None = None,
     adam_eps: float | None = None,
     initialization: str | None = None,
-    experiment_name: str = "primary",
+    experiment_name: str = "stnet_frontend_ablation",
     resume: bool = True,
 ) -> dict:
     """Train ADCANet and select the best validation checkpoint."""
