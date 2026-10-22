@@ -90,27 +90,24 @@ result = train_adcanet(
     output_root="/path/to/output",
     scenario="indoor",
     reduction=16,
-    experiment_name="stnet_frontend_ablation",
+    experiment_name="frontend_ablation",
     resume=True,
 )
 ```
 
 The DCANet experimental protocol explicitly requests Xavier uniform
 initialization for both indoor and outdoor scenarios, as shown above.
-The DCANet function default remains unchanged; pass the initialization
-argument explicitly.
+
 
 The ADCANet trainer defaults to Xavier uniform. Both trainers apply
 their Xavier initialization helper to Conv2d and Linear layers.
-ConvTranspose2d and normalization layers retain their constructor
-initialization; DCANet PReLU slopes are initialized to 0.3.
+
 
 Validation NMSE selects `best.pth`. The latest training state
 is saved in `last.pth` for resumption. Resuming requires matching
 checkpoint settings and a compatible architecture.
 
-Preserve the original experiment settings when resuming.
-Use a distinct experiment name for a new architecture or protocol.
+
 
 ## Evaluation
 
