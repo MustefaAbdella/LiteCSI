@@ -1,46 +1,46 @@
 # LiteCSI
 
-This repository contains DCANet model variants for neural CSI feedback
-using the COST2100 dataset.
+Deep learning-based CSI feedback using DCANet and ADCANet
+on the COST2100 dataset.
 
 ## Models
 
-- `dcanet`: the primary architecture with a nonlinear 5x5-headed
-  asymmetric-dilated encoder frontend.
-- `dcanet_baseline1`: the frozen full-query-GSA baseline with its
-  original frontend retained for checkpoint compatibility.
+- `DCANet`: the primary model with a nonlinear asymmetric-dilated
+  encoder frontend and a hybrid CNN-attention decoder.
+- `ADCANet`: an encoder ablation using an STNet-style frontend
+  and a raw-input residual connection. It retains the DCANet decoder.
 
 ## Repository structure
 
-```text
-LiteCSI/
-├── README.md
-├── requirements.txt
-├── data.py
-├── evaluate.py
-├── train.py
-├── models/
-│   ├── __init__.py
-│   ├── dcanet.py
-│   └── dcanet_baseline1.py
-└── tests/
-    ├── test_core.py
-    ├── test_dcanet.py
-    └── test_dcanet_baseline1.py
-```
+| Path | Purpose |
+|---|---|
+| `models/dcanet.py` | DCANet architecture and shared components |
+| `models/adcanet.py` | ADCANet architecture |
+| `models/__init__.py` | DCANet and ADCANet exports |
+| `data.py` | Shared COST2100 dataset loader |
+| `train.py` | DCANet training |
+| `train_adcanet.py` | ADCANet training |
+| `evaluate.py` | DCANet evaluation utilities |
+| `evaluate_adcanet.py` | ADCANet evaluation utilities |
+| `tests/test_core.py` | Shared data, metric, and checkpoint tests |
+| `tests/test_dcanet.py` | DCANet tests |
+| `tests/test_adcanet.py` | ADCANet tests |
+| `requirements.txt` | Dependencies |
 
 ## Data protocol
 
-COST2100 tensors are loaded in their preprocessed `[0,1]` range with
-shape `2 x 32 x 32`. No channel-wise standardization is applied.
+COST2100 samples are loaded in their preprocessed `[0,1]` range
+with shape `(2,32,32)`, stacking real and imaginary components.
+No channel-wise standardization is applied.
 
-| Split | Samples |
+| Split | Samples per scenario |
 |---|---:|
 | Training | 100,000 |
 | Validation | 30,000 |
 | Test | 20,000 |
 
-The test split is not used during training or checkpoint selection.
+Both indoor and outdoor scenarios are supported.
+The test split is excluded from training and checkpoint selection.
 
 ## Compression ratios
 
@@ -52,7 +52,9 @@ The test split is not used during training or checkpoint selection.
 | 1/32 | 32 | 64 |
 | 1/64 | 64 | 32 |
 
-## Training
+## Training entry points
+
+For DCANet:
 
 ```python
 from train import train
@@ -61,23 +63,59 @@ result = train(
     data_root="/path/to/COST2100",
     output_root="/path/to/output",
     model_name="dcanet",
-    scenario="indoor",
-    reduction=16,
-    experiment_name="nonlinear_head5x5",
+    scenario="outdoor",  # Use "indoor" for indoor experiments.
+    reduction=8,         # Supported: 4, 8, 16, 32, 64.
+    seed=1,
+    epochs=2500,
+    batch_size=200,
+    num_workers=0,
+    peak_lr=2.0e-3,
+    minimum_lr=5.0e-5,
+    warmup_epochs=30,
+    schedule="warmup_cosine",
+    adam_betas=(0.9, 0.999),
+    initialization="xavier_uniform",
+    experiment_name="primary",
     resume=True,
 )
 ```
 
-Use a new experiment name for the modified primary model. Its frontend
-is not compatible with checkpoints created by the earlier architecture.
+For ADCANet:
 
-Validation NMSE selects `best.pth`. The latest optimization state is
-stored in `last.pth` for safe resume.
+```python
+from train_adcanet import train as train_adcanet
+
+result = train_adcanet(
+    data_root="/path/to/COST2100",
+    output_root="/path/to/output",
+    scenario="indoor",
+    reduction=16,
+    experiment_name="stnet_frontend_ablation",
+    resume=True,
+)
+```
+
+The DCANet experimental protocol explicitly requests Xavier uniform
+initialization for both indoor and outdoor scenarios, as shown above.
+The DCANet function default remains unchanged; pass the initialization
+argument explicitly.
+
+The ADCANet trainer defaults to Xavier uniform. Both trainers apply
+their Xavier initialization helper to Conv2d and Linear layers.
+ConvTranspose2d and normalization layers retain their constructor
+initialization; DCANet PReLU slopes are initialized to 0.3.
+
+Validation NMSE selects `best.pth`. The latest training state
+is saved in `last.pth` for resumption. Resuming requires matching
+checkpoint settings and a compatible architecture.
+
+Preserve the original experiment settings when resuming.
+Use a distinct experiment name for a new architecture or protocol.
 
 ## Evaluation
 
-Before NMSE calculation, `0.5` is subtracted from the reconstruction
-and target. Per-sample linear NMSE values are averaged before conversion
+The NMSE denominator uses ground-truth CSI centered by subtracting
+`0.5`. Linear per-sample NMSE values are averaged before conversion
 to decibels.
 
 ## Tests
